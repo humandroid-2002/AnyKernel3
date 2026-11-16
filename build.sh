@@ -64,7 +64,11 @@ make_anykernel() {
 
   mkdir -p modules/{system,vendor}/lib/modules
 
-  cp "${OUT}/arch/arm64/boot/Image" Image
+  if [ -f "${OUT}/arch/arm64/boot/Image.gz" ]; then
+    cp "${OUT}/arch/arm64/boot/Image.gz" Image.gz
+  else
+    cp "${OUT}/arch/arm64/boot/Image" Image
+  fi
 
 #  python mkdtboimg.py create dtbo.img --page_size=4096 "${OUT}/arch/arm64/boot/dts/vendor/qcom/blair-bangkk-evb1-overlay.dtbo"
 
@@ -72,7 +76,7 @@ make_anykernel() {
 
   ./place-modules.sh "${OUT}/modules_install/lib/modules"/* modules/vendor/lib/modules "/vendor/lib/modules"
 
-  find modules -name "*.ko" -exec llvm-strip --strip-unneeded -g {} \;
+  find modules vendor_ramdisk -name "*.ko" -exec llvm-strip --strip-unneeded -g {} \;
 
   rm -f "moto-$ZIPPREFIX-anykernel.zip"
 
