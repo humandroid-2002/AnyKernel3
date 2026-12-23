@@ -504,11 +504,6 @@ do_modules() {
         fi;
       done;
     fi;
-    if [ -f "$AKHOME/resize_vendor.sh" ]; then
-    ( . "$AKHOME/resize_vendor.sh" )
-    RC=$?
-    [ "$RC" -eq 0 ] || true
-    fi;
     ui_print " " "Cleaning old modules...";
     rm -f "$vmoddir"/*.ko "$vmoddir"/modules.* /vendor/lib/modules/*.ko /vendor/lib/modules/modules.* 2>/dev/null;
     ui_print " " "Pushing new modules...";
