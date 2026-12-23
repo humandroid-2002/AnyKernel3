@@ -4,14 +4,13 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=Motorola Moto SM-6375
+kernel.string=6.6.163-BetterWorld-By-Zen-Itsu+ for garnet
 do.devicecheck=1
 do.modules=1
 do.systemless=0
 do.cleanup=1
 do.cleanuponabort=0
-device.name1=fogos
-device.name2=bangkk
+device.name1=garnet
 '; } # end properties
 
 ### AnyKernel install
@@ -128,11 +127,11 @@ reset_ak;
 
 # vendor_boot install
 dump_boot; # use split_boot to skip ramdisk unpack, e.g. for dtb on devices with hdr v4 but no vendor_kernel_boot
-if [ -d "vendor_ramdisk/lib/modules" ]; then
+if [ -d "$AKHOME/rdtmp/lib/modules" ]; then
   rm -rf "$RAMDISK/lib/modules";
   mkdir -p "$RAMDISK/lib/modules";
-
-  cp -af vendor_ramdisk/lib/modules/. "$RAMDISK/lib/modules/";
+  cp -af "$AKHOME/rdtmp/lib/modules/." "$RAMDISK/lib/modules/";
+  set_perm_recursive 0 0 755 644 "$RAMDISK/lib/modules";
 fi;
 
 write_boot; # use flash_boot to skip ramdisk repack, e.g. for dtb on devices with hdr v4 but no vendor_kernel_boot

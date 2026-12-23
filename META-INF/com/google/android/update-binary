@@ -159,7 +159,7 @@ mount_all() {
     ;;
   esac;
   [ -f /system_root/system/build.prop ] && system=/system;
-  for mount in /vendor /product /system_ext; do
+  for mount in /vendor /product /system_ext /vendor_dlkm; do
     mount -o ro -t auto $mount 2>/dev/null && echo "$mount (fstab)" >&2;
     if [ $? != 0 ] && [ -L /system$mount -o -L /system_root$system$mount ]; then
       setup_mountpoint $mount;
@@ -186,7 +186,7 @@ umount_all() {
   fi;
   PATH="$OLD_PATH" umount /vendor; # busybox umount /vendor breaks recovery on some hacky devices
   PATH="$OLD_PATH" umount -l /vendor;
-  for mount in /mnt/system /mnt/vendor /product /mnt/product /system_ext /mnt/system_ext $UMOUNTLIST; do
+  for mount in /mnt/system /mnt/vendor /product /mnt/product /system_ext /mnt/system_ext /vendor_dlkm $UMOUNTLIST; do
     umount $mount;
     umount -l $mount;
   done) 2>/dev/null;
@@ -416,7 +416,7 @@ EOF
 }
 do_modules() {
   [ "$(file_getprop anykernel.sh do.modules)" == 1 ] || return 1;
-  local block modcon moddir modtarget module mount slot umask umountksu;
+  local block modcon moddir modtarget module mount slot umask umountksu vmoddir;
   if [ "$(file_getprop anykernel.sh do.systemless)" == 1 ]; then
     if [ ! -d /data/adb ]; then
       ui_print " " "Warning: No /data access for kernel helper systemless module!";
@@ -478,15 +478,27 @@ do_modules() {
     fi;
   else
     cd $AKHOME/modules;
+    slot=$(find_slot);
+    if ! is_mounted /vendor_dlkm; then
+      setup_mountpoint /vendor_dlkm;
+      mount -o ro -t auto /vendor_dlkm 2>/dev/null || \
+        mount -o ro -t ext4 /dev/block/mapper/vendor_dlkm$slot /vendor_dlkm 2>/dev/null || \
+        mount -o ro -t ext4 /dev/block/by-name/vendor_dlkm /vendor_dlkm 2>/dev/null;
+    fi;
+    if [ -d /vendor_dlkm/lib/modules ]; then
+      vmoddir=/vendor_dlkm/lib/modules;
+    else
+      vmoddir=/vendor/lib/modules;
+    fi;
     if [ -d /dev/block/mapper ]; then
-      for block in system vendor product; do
+      for block in system vendor product vendor_dlkm; do
         for slot in "" _a _b; do
           blockdev --setrw /dev/block/mapper/$block$slot 2>/dev/null;
         done;
       done;
     fi;
     if [ ! -d /postinstall/tmp ]; then
-      for mount in /system /vendor /product; do
+      for mount in /system /vendor /product /vendor_dlkm; do
         if is_mounted $mount; then
           mount -o rw,remount -t auto $mount && echo "$mount (rw)" >&2;
         fi;
@@ -498,12 +510,15 @@ do_modules() {
     [ "$RC" -eq 0 ] || true
     fi;
     ui_print " " "Cleaning old modules...";
-    rm -f /vendor/lib/modules/*.ko /vendor/lib/modules/modules.* 2>/dev/null;
+    rm -f "$vmoddir"/*.ko "$vmoddir"/modules.* /vendor/lib/modules/*.ko /vendor/lib/modules/modules.* 2>/dev/null;
     ui_print " " "Pushing new modules...";
     for module in $(find . \( -name '*.ko' -o -name 'modules.*' \)); do
       modtarget=$POSTINSTALL$(echo $module | cut -c2-);
       case $module in
-        */vendor/*) modcon=vendor;;
+        */vendor/*)
+          modcon=vendor;
+          modtarget=$POSTINSTALL$vmoddir/$(basename "$module");
+        ;;
         */product/*) modcon=product;;
         *) modcon=system;;
       esac;
@@ -522,7 +537,7 @@ do_modules() {
       fi;
     done;
     if [ ! -d /postinstall/tmp ]; then
-      for mount in /system /vendor /product; do
+      for mount in /system /vendor /product /vendor_dlkm; do
         if is_mounted $mount; then
           mount -o ro,remount -t auto $mount && echo "$mount (ro)" >&2;
         fi;
@@ -571,6 +586,12 @@ do_versioncheck;
 do_levelcheck;
 do_vendorlevelcheck;
 
+ui_print " ";
+ui_print "By @medusa659";
+if ! "$AKHOME/tools/bash" "$AKHOME/tools/erofs.sh"; then
+  abort "vendor setup failed. Aborting...";
+fi;
+
 ui_print "Installing...";
 # hack to maintain support for anykernel.sh files that weren't updated correctly along with the AK core
 CORE=$(grep -oE 'ak.*core.sh' anykernel.sh);
@@ -590,6 +611,10 @@ if [ "$(file_getprop anykernel.sh do.cleanup)" == 1 ]; then
   cleanup;
 fi;
 
-ui_print " " "Done!";
+ui_print "Credits; @LeeGarChat";
+ui_print "         @jotanh";
+ui_print "         @medusa659";
+ui_print "";
+ui_print "Done!";
 export PATH="$OLD_PATH";
 unset OLD_PATH OUTFD ZIPFILE;
