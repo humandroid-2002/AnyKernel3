@@ -5,3 +5,4 @@ tmecom-intf.ko
 qti-fixed-regulator.ko
 qcom-cpufreq-hw.ko
 msm_geni_serial.ko
+mi_memory.ko

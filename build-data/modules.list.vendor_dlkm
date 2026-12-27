@@ -51,3 +51,6 @@ governor_msm_adreno_tz.ko
 governor_gpubw_mon.ko
 tipc.ko
 nxp-nci.ko
+miwill.ko
+minet.ko
+miicmpfilter.ko
