@@ -4,7 +4,7 @@
 #
 # RO2RW vendor and vendor_dlkm integration - AnyKernel3 recovery flash
 # Invoked by update-binary with bundled bash: tools/bash tools/erofs.sh
-# Config: tools/config.txt (fallback /system/bin/config.txt)
+# Config: tools/config.txt
 #
 # Before: Stock virtual-A/B devices keep vendor and vendor_dlkm read-only on
 #         erofs; changing them required rebuilding the whole super image.
@@ -17,30 +17,44 @@
 #   Original idea by chainfire and ianmacd @xda-developers.
 #   Adapted for A/B virtual-A/B devices that run on erofs.
 
-TOOLS_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)"
-[ -n "$TOOLS_DIR" ] || TOOLS_DIR=/system/bin
+case "$0" in
+*/*) _script_dir="${0%/*}" ;;
+*) _script_dir=. ;;
+esac
+TOOLS_DIR="$(cd "$_script_dir" 2>/dev/null && pwd -P)"
+[ -n "$TOOLS_DIR" ] || {
+    echo "ERROR: cannot resolve bundled tools directory" >&2
+    exit 75
+}
 if [ -z "${AKHOME:-}" ]; then
     case "$TOOLS_DIR" in
     */tools) AKHOME="${TOOLS_DIR%/tools}" ;;
-    *) AKHOME="$(dirname "$TOOLS_DIR")" ;;
+    */*) AKHOME="${TOOLS_DIR%/*}" ;;
+    *) AKHOME=/ ;;
     esac
 fi
+BUSYBOX_BIN="$TOOLS_DIR/busybox"
+[ -x "$BUSYBOX_BIN" ] || {
+    echo "ERROR: bundled busybox not found: $BUSYBOX_BIN" >&2
+    exit 75
+}
+if [ ! -x "$AKHOME/bin/awk" ]; then
+    "$BUSYBOX_BIN" mkdir -p "$AKHOME/bin" 2>/dev/null
+    "$BUSYBOX_BIN" --install -s "$AKHOME/bin" >/dev/null 2>&1
+fi
+[ -x "$AKHOME/bin/awk" ] || {
+    echo "ERROR: cannot install bundled busybox applets in $AKHOME/bin" >&2
+    exit 75
+}
 LPTOOLS_BIN="$TOOLS_DIR/lptools_static"
 [ -x "$LPTOOLS_BIN" ] || LPTOOLS_BIN="$TOOLS_DIR/lptools"
-[ -x "$LPTOOLS_BIN" ] || LPTOOLS_BIN=/system/bin/lptools
 LPDUMP_BIN="$TOOLS_DIR/lpdump"
-[ -x "$LPDUMP_BIN" ] || LPDUMP_BIN=/system/bin/lpdump
 TUNE2FS_BIN="$TOOLS_DIR/tune2fs"
-[ -x "$TUNE2FS_BIN" ] || TUNE2FS_BIN=/system/bin/tune2fs
-MOUNT_BIN=/system/bin/mount
-UMOUNT_BIN=/system/bin/umount
 CONFIG_FILE="$TOOLS_DIR/config.txt"
-[ -f "$CONFIG_FILE" ] || CONFIG_FILE=/system/bin/config.txt
-if [ -d "$AKHOME/bin" ]; then
-    PATH="$TOOLS_DIR:/system/bin:/system/xbin:/sbin:$AKHOME/bin:$PATH"
-else
-    PATH="$TOOLS_DIR:/system/bin:/system/xbin:/sbin:$PATH"
-fi
+dd_exec() {
+    "$BUSYBOX_BIN" dd "$@"
+}
+PATH="$TOOLS_DIR:$AKHOME/bin"
 export PATH
 
 FULL_LOG=/tmp/erofs-full.log
@@ -238,20 +252,17 @@ ext4_free_bytes() {
     awk -v b="$_ef_block" -v f="$_ef_free" 'BEGIN { if (b > 0 && f >= 0) printf "%.0f\n", b * f }'
 }
 dual_ext4_ready() {
-    _gr_mb="${RO2RW_SKIP_FREE_MB:-90}"
+    _gr_mb="${RO2RW_SKIP_FREE_MB:-75}"
     case "$_gr_mb" in
     '' | *[!0-9]*) return 1 ;;
     esac
     _gr_threshold=$(calc "$_gr_mb*1024*1024")
     (calc_int "$_gr_threshold>0") || return 1
-    _gr_vpart="vendor$SLOT"
-    _gr_dpart="vendor_dlkm$SLOT"
+    _gr_vpart="vendor_dlkm$SLOT"
     _gr_vdev=$(map_logical_partition "$_gr_vpart") || return 1
-    _gr_ddev=$(map_logical_partition "$_gr_dpart") || return 1
     _gr_vfree=$(ext4_free_bytes "$_gr_vdev") || return 1
-    _gr_dfree=$(ext4_free_bytes "$_gr_ddev") || return 1
-    echo "Guard: $_gr_vpart free=$_gr_vfree bytes, $_gr_dpart free=$_gr_dfree bytes, threshold=$_gr_threshold bytes" >>"$LOG"
-    awk -v v="$_gr_vfree" -v d="$_gr_dfree" -v t="$_gr_threshold" 'BEGIN { exit !(v >= t && d >= t) }'
+    echo "Guard: $_gr_vpart free=$_gr_vfree bytes, threshold=$_gr_threshold bytes" >>"$LOG"
+    awk -v v="$_gr_vfree" -v t="$_gr_threshold" 'BEGIN { exit !(v >= t) }'
 }
 my_print() {
     text="$@"
@@ -386,6 +397,7 @@ MYSELECT() {
 
 chooseport() {
     # Original idea by chainfire and ianmacd @xda-developers
+    command -v getevent >/dev/null 2>&1 || return 1
     [ "$1" ] && local delay=$1 || local delay=3
     local error=false
     while true; do
@@ -642,20 +654,20 @@ write_image_to_partition() {
         if [ $((_w_logical % 2048)) -eq 0 ] && [ $((_w_physical % 2048)) -eq 0 ] && [ "$_w_sectors" -ge 2048 ]; then
             _w_whole=$((_w_sectors / 2048))
             _w_remain=$((_w_sectors % 2048))
-            dd if="$_w_img" of="$SUPER_PATH" bs=1M skip=$((_w_logical / 2048)) seek=$((_w_physical / 2048)) count=$_w_whole conv=notrunc || abortF 88 518
+            dd_exec if="$_w_img" of="$SUPER_PATH" bs=1M skip=$((_w_logical / 2048)) seek=$((_w_physical / 2048)) count=$_w_whole conv=notrunc || abortF 88 518
             if [ "$_w_remain" -gt 0 ]; then
                 _w_lrem=$((_w_logical + _w_whole * 2048))
                 _w_prem=$((_w_physical + _w_whole * 2048))
                 if [ $((_w_lrem % 8)) -eq 0 ] && [ $((_w_prem % 8)) -eq 0 ] && [ $((_w_remain % 8)) -eq 0 ]; then
-                    dd if="$_w_img" of="$SUPER_PATH" bs=4096 skip=$((_w_lrem / 8)) seek=$((_w_prem / 8)) count=$((_w_remain / 8)) conv=notrunc || abortF 88 518
+                    dd_exec if="$_w_img" of="$SUPER_PATH" bs=4096 skip=$((_w_lrem / 8)) seek=$((_w_prem / 8)) count=$((_w_remain / 8)) conv=notrunc || abortF 88 518
                 else
-                    dd if="$_w_img" of="$SUPER_PATH" bs=512 skip=$_w_lrem seek=$_w_prem count=$_w_remain conv=notrunc || abortF 88 518
+                    dd_exec if="$_w_img" of="$SUPER_PATH" bs=512 skip=$_w_lrem seek=$_w_prem count=$_w_remain conv=notrunc || abortF 88 518
                 fi
             fi
         elif [ $((_w_logical % 8)) -eq 0 ] && [ $((_w_physical % 8)) -eq 0 ] && [ $((_w_sectors % 8)) -eq 0 ]; then
-            dd if="$_w_img" of="$SUPER_PATH" bs=4096 skip=$((_w_logical / 8)) seek=$((_w_physical / 8)) count=$((_w_sectors / 8)) conv=notrunc || abortF 88 518
+            dd_exec if="$_w_img" of="$SUPER_PATH" bs=4096 skip=$((_w_logical / 8)) seek=$((_w_physical / 8)) count=$((_w_sectors / 8)) conv=notrunc || abortF 88 518
         else
-            dd if="$_w_img" of="$SUPER_PATH" bs=512 skip=$_w_logical seek=$_w_physical count=$_w_sectors conv=notrunc || abortF 88 518
+            dd_exec if="$_w_img" of="$SUPER_PATH" bs=512 skip=$_w_logical seek=$_w_physical count=$_w_sectors conv=notrunc || abortF 88 518
         fi
         _w_written=$(calc "$_w_written+$_w_bytes")
     done <"$_w_extents"
@@ -663,28 +675,16 @@ write_image_to_partition() {
     my_print "$_w_part written without rebuilding the other partitions"
 }
 calc_super_vendor() {
-    my_print "Calculating free size for VENDOR and VENDOR_DLKM (vendor-only path)"
+    my_print "Calculating free size for VENDOR_DLKM (vendor-only path)"
 
-    vendor_part="vendor$SLOT"
     vendor_dlkm_part="vendor_dlkm$SLOT"
-    VENDOR_IMG=""
-    VENDOR_TARGET_SIZE=""
     VENDOR_DLKM_IMG=""
     VENDOR_DLKM_TARGET_SIZE=""
 
-    vendor_img=$(find_part_image "$vendor_part") || abortF 92 4431
-    vendor_size=$(partition_size_bytes "$vendor_part")
-    (calc_int "$vendor_size>0") || abortF 92 4432
-
-    vendor_dlkm_img=""
+    vendor_dlkm_img=$(find_part_image "$vendor_dlkm_part") || abortF 92 4431
     vendor_dlkm_size=$(partition_size_bytes "$vendor_dlkm_part")
-    if [ -n "$vendor_dlkm_size" ] && (calc_int "$vendor_dlkm_size>0"); then
-        vendor_dlkm_img=$(find_part_image "$vendor_dlkm_part") || abortF 92 4436
-    else
-        vendor_dlkm_size=0
-    fi
+    (calc_int "$vendor_dlkm_size>0") || abortF 92 4432
 
-    force_umount /vendor 2>/dev/null || true
     force_umount /vendor_dlkm 2>/dev/null || true
 
     free_size=$("$LPTOOLS_BIN" free 2>>"$LOG" | awk '/Free space:/{print $3; exit}')
@@ -697,136 +697,70 @@ calc_super_vendor() {
         abortF 91 445
     fi
     free_size=$(calc "$free_size-$reserve_size")
-    total_available=$(calc "$vendor_size+$vendor_dlkm_size+$free_size")
-    echo "Vendor old size: $vendor_size; vendor_dlkm old size: $vendor_dlkm_size; total available: $total_available" >>"$LOG"
+    total_available=$(calc "$vendor_dlkm_size+$free_size")
+    echo "Vendor_dlkm old size: $vendor_dlkm_size; total available: $total_available" >>"$LOG"
 
-    vendor_img_size=$(stat -c%s "$vendor_img")
-    vendor_min=$(calc "$vendor_img_size")
-    vendor_dlkm_min=0
-    if [ -n "$vendor_dlkm_img" ]; then
-        vendor_dlkm_img_size=$(stat -c%s "$vendor_dlkm_img")
-        vendor_dlkm_min=$(calc "$vendor_dlkm_img_size")
-    fi
+    vendor_dlkm_img_size=$(stat -c%s "$vendor_dlkm_img")
+    vendor_dlkm_min=$(calc "$vendor_dlkm_img_size")
 
     case $RW_SIZE_MOD in
     MAX)
-        total_min=$(calc "$vendor_min+$vendor_dlkm_min")
-        if ! (calc_int "$total_available>=$total_min"); then
-            my_print "Not enough free space in super for minimized vendor images"
+        if ! (calc_int "$total_available>=$vendor_dlkm_min"); then
+            my_print "Not enough free space in super for minimized vendor_dlkm image"
             abortF 91 444
         fi
-        extra=$(calc "$total_available-$total_min")
-        if [ -n "$vendor_dlkm_img" ]; then
-            vendor_extra=$(calc "$extra/2")
-            vendor_dlkm_extra=$(calc "$extra-$vendor_extra")
-        else
-            vendor_extra=$extra
-            vendor_dlkm_extra=0
-        fi
-        vendor_target=$(calc "$vendor_min+$vendor_extra")
-        vendor_dlkm_target=$(calc "$vendor_dlkm_min+$vendor_dlkm_extra")
+        vendor_dlkm_target=$total_available
         ;;
     FIXED)
-        vendor_expand=$(calc "$RW_SIZE*1024*1024")
-        (calc_int "$vendor_expand<94371840") && abortF 91 447
-        vendor_target=$(calc "$vendor_min+$vendor_expand")
-        vendor_dlkm_target=$(calc "$vendor_dlkm_min+$vendor_expand")
-        if [ -n "$vendor_dlkm_img" ]; then
-            required=$(calc "$vendor_target+$vendor_dlkm_target")
-        else
-            required=$vendor_target
-        fi
-        (calc_int "$required>$total_available") && abortF 91 444
+        vendor_dlkm_expand=$(calc "$RW_SIZE*1024*1024")
+        (calc_int "$vendor_dlkm_expand<73400320") && abortF 91 447
+        vendor_dlkm_target=$(calc "$vendor_dlkm_min+$vendor_dlkm_expand")
+        (calc_int "$vendor_dlkm_target>$total_available") && abortF 91 444
         ;;
     esac
 
-    (calc_int "$vendor_target>=$vendor_min") || abortF 91 448
-    if [ -n "$vendor_dlkm_img" ]; then
-        (calc_int "$vendor_dlkm_target>=$vendor_dlkm_min") || abortF 91 449
-    fi
+    (calc_int "$vendor_dlkm_target>=$vendor_dlkm_min") || abortF 91 448
 
-    if (calc_int "$vendor_target>$vendor_min"); then
-        rw_expand "$vendor_img" "$(calc "$vendor_target-$vendor_min")"
+    if (calc_int "$vendor_dlkm_target>$vendor_dlkm_min"); then
+        rw_expand "$vendor_dlkm_img" "$(calc "$vendor_dlkm_target-$vendor_dlkm_min")"
     fi
-    VENDOR_IMG="$vendor_img"
-    VENDOR_TARGET_SIZE=$(stat -c%s "$VENDOR_IMG")
-    (calc_int "$VENDOR_TARGET_SIZE>0") || abortF 88 448
+    VENDOR_DLKM_IMG="$vendor_dlkm_img"
+    VENDOR_DLKM_TARGET_SIZE=$(stat -c%s "$VENDOR_DLKM_IMG")
+    (calc_int "$VENDOR_DLKM_TARGET_SIZE>0") || abortF 88 448
 
-    if [ -n "$vendor_dlkm_img" ]; then
-        if (calc_int "$vendor_dlkm_target>$vendor_dlkm_min"); then
-            rw_expand "$vendor_dlkm_img" "$(calc "$vendor_dlkm_target-$vendor_dlkm_min")"
-        fi
-        VENDOR_DLKM_IMG="$vendor_dlkm_img"
-        VENDOR_DLKM_TARGET_SIZE=$(stat -c%s "$VENDOR_DLKM_IMG")
-        (calc_int "$VENDOR_DLKM_TARGET_SIZE>0") || abortF 88 449
-    fi
-
-    my_print "Vendor target: $(calc "$VENDOR_TARGET_SIZE/1024/1024") MiB"
-    if [ -n "$VENDOR_DLKM_IMG" ]; then
-        my_print "Vendor_dlkm target: $(calc "$VENDOR_DLKM_TARGET_SIZE/1024/1024") MiB"
-    fi
+    my_print "Vendor_dlkm target: $(calc "$VENDOR_DLKM_TARGET_SIZE/1024/1024") MiB"
 }
 
 make_super_vendor() {
-    vendor_part="vendor$SLOT"
     vendor_dlkm_part="vendor_dlkm$SLOT"
 
-    [ -n "$VENDOR_IMG" ] && [ -n "$VENDOR_TARGET_SIZE" ] || abortF 92 4434
+    [ -n "$VENDOR_DLKM_IMG" ] && [ -n "$VENDOR_DLKM_TARGET_SIZE" ] || abortF 92 4434
 
-    my_print "Resizing super metadata for $vendor_part..."
-    if ! force_umount /vendor; then
-        my_print "ERROR: unable to unmount /vendor"
-        abortF 88 519
-    fi
     if ! force_umount /vendor_dlkm; then
         my_print "ERROR: unable to unmount /vendor_dlkm"
         abortF 88 519
     fi
-    if ! unmap_logical_partition "$vendor_part"; then
-        my_print "ERROR: unable to unmap $vendor_part"
+    if ! unmap_logical_partition "$vendor_dlkm_part"; then
+        my_print "ERROR: unable to unmap $vendor_dlkm_part"
         abortF 88 519
     fi
-    if [ -n "$VENDOR_DLKM_IMG" ]; then
-        [ -n "$VENDOR_DLKM_TARGET_SIZE" ] || abortF 92 4435
-        if ! unmap_logical_partition "$vendor_dlkm_part"; then
-            my_print "ERROR: unable to unmap $vendor_dlkm_part"
-            abortF 88 519
-        fi
-    fi
 
-    my_print "Resizing super metadata for $vendor_part..."
-    "$LPTOOLS_BIN" resize "$vendor_part" "$VENDOR_TARGET_SIZE" &>>"$LOG" || abortF 88 519
-    if [ -n "$VENDOR_DLKM_IMG" ]; then
-        my_print "Resizing super metadata for $vendor_dlkm_part..."
-        "$LPTOOLS_BIN" resize "$vendor_dlkm_part" "$VENDOR_DLKM_TARGET_SIZE" &>>"$LOG" || abortF 88 519
-    fi
+    my_print "Resizing super metadata for $vendor_dlkm_part..."
+    "$LPTOOLS_BIN" resize "$vendor_dlkm_part" "$VENDOR_DLKM_TARGET_SIZE" &>>"$LOG" || abortF 88 519
 
-    write_image_to_partition "$vendor_part" "$VENDOR_IMG"
-    if [ -n "$VENDOR_DLKM_IMG" ]; then
-        write_image_to_partition "$vendor_dlkm_part" "$VENDOR_DLKM_IMG"
-    fi
+    write_image_to_partition "$vendor_dlkm_part" "$VENDOR_DLKM_IMG"
     sync
 
-    _ms_vdev=$(map_logical_partition "$vendor_part") || {
-        my_print "ERROR: unable to map $vendor_part after resize"
+    _ms_vdev=$(map_logical_partition "$vendor_dlkm_part") || {
+        my_print "ERROR: unable to map $vendor_dlkm_part after resize"
         abortF 88 522
     }
-    my_print "Mapped $vendor_part to $_ms_vdev"
-    if [ -n "$VENDOR_DLKM_IMG" ]; then
-        _ms_ddev=$(map_logical_partition "$vendor_dlkm_part") || {
-            my_print "ERROR: unable to map $vendor_dlkm_part after resize"
-            abortF 88 522
-        }
-        my_print "Mapped $vendor_dlkm_part to $_ms_ddev"
-    fi
+    my_print "Mapped $vendor_dlkm_part to $_ms_vdev"
 
     for _ms_part in $(check_partition_lpdump); do
-        [ "$_ms_part" = "$vendor_part" ] && continue
-        if [ -n "$VENDOR_DLKM_IMG" ] && [ "$_ms_part" = "$vendor_dlkm_part" ]; then
-            continue
-        fi
+        [ "$_ms_part" = "$vendor_dlkm_part" ] && continue
         _ms_old_dev=$(find_dm_device "$_ms_part") || continue
-        if mount | grep -q "^$_ms_old_dev "; then
+        if "$BUSYBOX_BIN" mount | grep -q "^$_ms_old_dev "; then
             continue
         fi
         if unmap_logical_partition "$_ms_part"; then
@@ -840,7 +774,7 @@ make_super_vendor() {
         fi
     done
 
-    my_print "Vendor and vendor_dlkm written without rebuilding the other partitions"
+    my_print "Vendor_dlkm written without rebuilding the other partitions"
 }
 
 calc_super() {
@@ -850,7 +784,7 @@ calc_super() {
         return $?
     fi
 
-    my_print "Calculating free size for VENDOR only"
+    my_print "Calculating free size for VENDOR_DLKM only"
 
     Ss=$(for i in $($lpdump_bin --slot=$SLOT "$SUPER_PATH" |
         grep -F "Size:" |
@@ -858,31 +792,31 @@ calc_super() {
         (calc_int "$i>20") && echo $i && break
     done)
 
-    vendor_img=""
+    vendor_dlkm_img=""
 
     for filei in $TMP_IMGS/*.img; do
         case "$(basename "$filei")" in
-            vendor.img|vendor_a.img|vendor_b.img)
-                vendor_img="$filei"
+            vendor_dlkm.img|vendor_dlkm_a.img|vendor_dlkm_b.img)
+                vendor_dlkm_img="$filei"
                 ;;
         esac
     done
 
-    [ -n "$vendor_img" ] || abortF 92 4431
+    [ -n "$vendor_dlkm_img" ] || abortF 92 4431
 
-    # Only vendor is allowed to be resized.
-    force_umount "${vendor_img%.img*}" 2>/dev/null
+    # Only vendor_dlkm is allowed to be resized.
+    force_umount "${vendor_dlkm_img%.img*}" 2>/dev/null
 
-    # First make sure all non-vendor images remain untouched.
+    # First make sure all non-vendor_dlkm images remain untouched.
     all_size_img=0
 
     for filei in $TMP_IMGS/*.img; do
         case "$(basename "$filei")" in
-            vendor.img|vendor_a.img|vendor_b.img)
+            vendor_dlkm.img|vendor_dlkm_a.img|vendor_dlkm_b.img)
                 rw_minimize "$filei"
                 ;;
             *)
-                # NEVER resize non-vendor partitions.
+                # NEVER resize non-vendor_dlkm partitions.
                 ;;
         esac
     done
@@ -901,33 +835,33 @@ calc_super() {
 
     (calc_int "$free_size<0") && abortF 91 443
 
-    # Keep at least 90 MiB of expansion space for vendor.
-    if (calc_int "$free_size<94371840"); then
-        my_print "Not enough free space in super for vendor +90 MB"
+    # Keep at least 70 MiB of expansion space for vendor_dlkm.
+    if (calc_int "$free_size<73400320"); then
+        my_print "Not enough free space in super for vendor_dlkm +70 MB"
         abortF 91 445
     fi
 
     case $RW_SIZE_MOD in
 
     MAX)
-        # ALL available expandable space goes to vendor.
-        rw_expand "$vendor_img" "$free_size"
+        # ALL available expandable space goes to vendor_dlkm.
+        rw_expand "$vendor_dlkm_img" "$free_size"
         ;;
 
     FIXED)
-        vendor_expand=$(calc "$RW_SIZE*1024*1024")
+        vendor_dlkm_expand=$(calc "$RW_SIZE*1024*1024")
 
-        (calc_int "$vendor_expand>$free_size") &&
+        (calc_int "$vendor_dlkm_expand>$free_size") &&
             abortF 91 444
-        (calc_int "$vendor_expand<94371840") &&
+        (calc_int "$vendor_dlkm_expand<73400320") &&
             abortF 91 447
 
-        rw_expand "$vendor_img" "$vendor_expand"
+        rw_expand "$vendor_dlkm_img" "$vendor_dlkm_expand"
         ;;
 
     esac
 
-    my_print "Vendor-only expansion completed"
+    my_print "Vendor_dlkm-only expansion completed"
 }
 tabul="
 "
@@ -1239,7 +1173,7 @@ make_super() {
 
     if ! $terminal_on; then
         my_print "Writing new super..."
-        dd if="$TMP_NEO/super.new.img" of="$SUPER_PATH" bs=4096 conv=notrunc,fsync || abortF 88 518
+        dd_exec if="$TMP_NEO/super.new.img" of="$SUPER_PATH" bs=4096 conv=notrunc,fsync || abortF 88 518
         sync
         rm -f "$TMP_NEO/super.new.img"
     fi
@@ -1369,8 +1303,8 @@ check_partition_lpdump() {
 
 force_umount_dm() {
     ticksss=0
-    while (mount | grep "$1 " &>>$LOG); do
-        "$UMOUNT_BIN" -fl $1 &>>$LOG
+    while ("$BUSYBOX_BIN" mount | grep "$1 " &>>$LOG); do
+        "$BUSYBOX_BIN" umount -fl $1 &>>$LOG
         (($ticksss > 10)) && return 0 || ticksss=$((ticksss + 1))
     done
     return 0
@@ -1382,6 +1316,15 @@ make_img() {
     [ -z "$td" ] && abortF 3 536
     my_print "Detected partitions: "$(check_partition_lpdump)
 for part in $(check_partition_lpdump); do
+
+    if $VENDOR_ONLY; then
+        case $part in
+        vendor | vendor_a | vendor_b)
+            my_print "Keeping $part unchanged (not copied)"
+            continue
+            ;;
+        esac
+    fi
 
     case $part in
     vendor|vendor_a|vendor_b|vendor_dlkm|vendor_dlkm_a|vendor_dlkm_b)
@@ -1412,13 +1355,10 @@ for part in $(check_partition_lpdump); do
         echo "$part COW" &>>$LOG
         ;;
 
-    vendor|vendor_a|vendor_b|vendor_dlkm|vendor_dlkm_a|vendor_dlkm_b)
+    vendor_dlkm|vendor_dlkm_a|vendor_dlkm_b)
         $boot_on || {
             force_umount_dm "$i"
-            case $part in
-            vendor_dlkm*) force_umount /vendor_dlkm || abortF 88 519 ;;
-            *) force_umount /vendor || abortF 88 519 ;;
-            esac
+            force_umount /vendor_dlkm || abortF 88 519
         }
         my_print "Processing ONLY $part"
         migrate_files "$i" "$part"
@@ -1494,7 +1434,7 @@ force_umount() {
     ticksss=0
     [ -d "$1" ] && {
         while (mountpoint -q "$1"); do
-            "$UMOUNT_BIN" -f -l "$1" &>>$LOG
+            "$BUSYBOX_BIN" umount -f -l "$1" &>>$LOG
             (($ticksss > 10)) && return 1 || ticksss=$((ticksss + 1))
         done
     }
@@ -1507,7 +1447,7 @@ try_mount() {
         return 0
     } || {
         while ! (mountpoint -q "$5"); do
-            "$MOUNT_BIN" $1 $2 $3 "$4" "$5" &>>$LOG
+            "$BUSYBOX_BIN" mount $1 $2 $3 "$4" "$5" &>>$LOG
             (($ticksss > 10)) && return 1 || ticksss=$((ticksss + 1))
         done
         return 0
@@ -1715,7 +1655,7 @@ check_size() {
 }
 
 mount_for_check() {
-    "$MOUNT_BIN" -o rw,remount "$1" &>>$TMP_NEO/check.mnt.$2.txt
+    "$BUSYBOX_BIN" mount -o rw,remount "$1" &>>$TMP_NEO/check.mnt.$2.txt
     grep -q "read-only" $TMP_NEO/check.mnt.$2.txt && {
         [ "$3" = "Check" ] &&
             my_print "$2 have RO  $(check_size $1) free size" ||
@@ -1852,7 +1792,7 @@ check_rw_func() {
             $terminal_on && {
                 mount_for_check "$i" "$part" "Check"
             } || {
-                "$MOUNT_BIN" -r $i &>>$LOG && {
+                "$BUSYBOX_BIN" mount -r $i &>>$LOG && {
                     mount_for_check "$i" "$part" "Check"
                 } || {
                     my_print "Can't mount $part. This partition is not listed in the fstab file, no mount point available"
@@ -1926,9 +1866,9 @@ literw_func() {
 
         i=$(find_block $part ${part:0:${#part}-2})
 
-        "$UMOUNT_BIN" -f -l $i && "$UMOUNT_BIN" -f -l $i && "$UMOUNT_BIN" -f -l $i &&
-            "$UMOUNT_BIN" -f -l $i && "$UMOUNT_BIN" -f -l $i && "$UMOUNT_BIN" -f -l $i &&
-            "$UMOUNT_BIN" -f -l $i && "$UMOUNT_BIN" -f -l $i && "$UMOUNT_BIN" -f -l $i
+        "$BUSYBOX_BIN" umount -f -l $i && "$BUSYBOX_BIN" umount -f -l $i && "$BUSYBOX_BIN" umount -f -l $i &&
+            "$BUSYBOX_BIN" umount -f -l $i && "$BUSYBOX_BIN" umount -f -l $i && "$BUSYBOX_BIN" umount -f -l $i &&
+            "$BUSYBOX_BIN" umount -f -l $i && "$BUSYBOX_BIN" umount -f -l $i && "$BUSYBOX_BIN" umount -f -l $i
 
         e2fsck -f $i
         blockdev --setrw $i
@@ -1938,7 +1878,7 @@ literw_func() {
         case $part in
         *-cow*) echo "$part COW" &>>$LOG ;;
         *)
-            "$MOUNT_BIN" -r $i &>>$LOG && {
+            "$BUSYBOX_BIN" mount -r $i &>>$LOG && {
                 mount_for_check "$i" "$part" "LiteRW"
             } || {
                 my_print "Can't mount $part. This partition is not listed in the fstab file, no mount point available"
@@ -1990,7 +1930,12 @@ echo "WHAT_DO_SCRIPT=$WHAT_DO_SCRIPT" >> "$DEBUG"
 LOG=$DEBUG
 echo "empty" > "$TMP_NEO/mount_problem.txt"
 SLOT=$(bootctl get-suffix $(bootctl get-current-slot 2>/dev/null) 2>/dev/null)
-[ -z "$SLOT" ] && SLOT=$(getprop ro.boot.slot_suffix)
+if [ -z "$SLOT" ] && [ -r /proc/bootconfig ]; then
+    SLOT=$(awk -F'"' '/androidboot.slot_suffix/ { print $2; exit }' /proc/bootconfig 2>/dev/null)
+fi
+if [ -z "$SLOT" ]; then
+    SLOT=$(grep -o 'androidboot.slot_suffix=[^ ]*' /proc/cmdline 2>/dev/null | head -n1 | cut -d= -f2)
+fi
 LPDUMP="$TMP_NEO/LPDUMP.txt"
 
 # Vendor path: resize vendor/vendor_dlkm metadata with lptools and write their
@@ -2009,7 +1954,7 @@ cp -f "$TMP_NEO/config.txt" "$TMP_NEO/config.sh" || exit 75
 REMOVE_TIMEOUT_KEY=false
 
 . "$TMP_NEO/config.sh"
-: "${RO2RW_SKIP_FREE_MB:=90}"
+: "${RO2RW_SKIP_FREE_MB:=75}"
 
 case "$FORCE_START" in
 true | false | 1 | 0)
@@ -2075,7 +2020,7 @@ FIXED)
 esac
 
 if $VENDOR_ONLY && dual_ext4_ready; then
-    my_print "vendor$SLOT and vendor_dlkm$SLOT already ext4 with at least ${RO2RW_SKIP_FREE_MB} MiB free; skipping"
+    my_print "vendor_dlkm$SLOT already ext4 with at least ${RO2RW_SKIP_FREE_MB} MiB free; skipping"
     abortS
 fi
 

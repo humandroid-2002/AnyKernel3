@@ -832,7 +832,7 @@ reset_ak() {
 
 # setup_ak
 setup_ak() {
-  local blockfiles plistboot plistinit plistreco parttype name part mtdmount mtdpart mtdname target;
+  local blockfiles plistboot plistinit plistreco parttype name part mtdmount mtdpart mtdname target bootcurrent;
 
   # Backwards compatibility for old API
   [ "$block" ] && BLOCK="$block";
@@ -848,11 +848,17 @@ setup_ak() {
   # slot detection enabled by IS_SLOT_DEVICE=1 or auto (from anykernel.sh)
   case $IS_SLOT_DEVICE in
     1|auto)
-      SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null);
-      [ "$SLOT" ] || SLOT=$(grep -o 'androidboot.slot_suffix=.*$' /proc/cmdline | cut -d\  -f1 | cut -d= -f2);
+      SLOT="";
+      if [ -x "$BIN/bootctl" ]; then
+        bootcurrent=$("$BIN/bootctl" get-current-slot 2>/dev/null);
+        [ "$bootcurrent" ] && SLOT=$("$BIN/bootctl" get-suffix "$bootcurrent" 2>/dev/null);
+      fi;
+      [ "$SLOT" ] || SLOT=$(awk -F'"' '/androidboot.slot_suffix/ { print $2; exit }' /proc/bootconfig 2>/dev/null);
+      [ "$SLOT" ] || SLOT=$(grep -o 'androidboot.slot_suffix=[^ ]*' /proc/cmdline 2>/dev/null | head -n1 | cut -d= -f2);
+      [ "$SLOT" ] || SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null);
       if [ ! "$SLOT" ]; then
         SLOT=$(getprop ro.boot.slot 2>/dev/null);
-        [ "$SLOT" ] || SLOT=$(grep -o 'androidboot.slot=.*$' /proc/cmdline | cut -d\  -f1 | cut -d= -f2);
+        [ "$SLOT" ] || SLOT=$(grep -o 'androidboot.slot=[^ ]*' /proc/cmdline 2>/dev/null | head -n1 | cut -d= -f2);
         [ "$SLOT" ] && SLOT=_$SLOT;
       fi;
       [ "$SLOT" == "normal" ] && unset SLOT;

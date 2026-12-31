@@ -38,11 +38,17 @@ ui_printfile() {
 show_progress() { echo "progress $1 $2" >> /proc/self/fd/$OUTFD; }
 file_getprop() { grep "^$2=" "$1" | tail -n1 | cut -d= -f2-; }
 find_slot() {
-  local slot=$(getprop ro.boot.slot_suffix 2>/dev/null);
-  [ "$slot" ] || slot=$(grep -o 'androidboot.slot_suffix=.*$' /proc/cmdline | cut -d\  -f1 | cut -d= -f2);
+  local slot current;
+  if [ -x "$AKHOME/tools/bootctl" ]; then
+    current=$("$AKHOME/tools/bootctl" get-current-slot 2>/dev/null);
+    [ "$current" ] && slot=$("$AKHOME/tools/bootctl" get-suffix "$current" 2>/dev/null);
+  fi;
+  [ "$slot" ] || slot=$(awk -F'"' '/androidboot.slot_suffix/ { print $2; exit }' /proc/bootconfig 2>/dev/null);
+  [ "$slot" ] || slot=$(grep -o 'androidboot.slot_suffix=[^ ]*' /proc/cmdline 2>/dev/null | head -n1 | cut -d= -f2);
+  [ "$slot" ] || slot=$(getprop ro.boot.slot_suffix 2>/dev/null);
   if [ ! "$slot" ]; then
     slot=$(getprop ro.boot.slot 2>/dev/null);
-    [ "$slot" ] || slot=$(grep -o 'androidboot.slot=.*$' /proc/cmdline | cut -d\  -f1 | cut -d= -f2);
+    [ "$slot" ] || slot=$(grep -o 'androidboot.slot=[^ ]*' /proc/cmdline 2>/dev/null | head -n1 | cut -d= -f2);
     [ "$slot" ] && slot=_$slot;
   fi;
   [ "$slot" == "normal" ] && unset slot;
