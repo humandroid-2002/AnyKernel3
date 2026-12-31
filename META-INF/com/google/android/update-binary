@@ -13,7 +13,11 @@ DIR=/sdcard;
 $BOOTMODE || DIR=$(dirname "$ZIPFILE");
 [ $DIR == "/sideload" ] && DIR=/tmp;
 
-[ -d /postinstall/tmp ] && POSTINSTALL=/postinstall;
+POSTINSTALL_STAGE="";
+if [ -d /postinstall/tmp ] && ! $BOOTMODE; then
+  POSTINSTALL=/postinstall;
+  POSTINSTALL_STAGE=$POSTINSTALL;
+fi;
 [ "$AKHOME" ] || export AKHOME=$POSTINSTALL/tmp/anykernel;
 [ "$ANDROID_ROOT" ] || ANDROID_ROOT=/system;
 
@@ -508,11 +512,11 @@ do_modules() {
     rm -f "$vmoddir"/*.ko "$vmoddir"/modules.* /vendor/lib/modules/*.ko /vendor/lib/modules/modules.* 2>/dev/null;
     ui_print " " "Pushing new modules...";
     for module in $(find . \( -name '*.ko' -o -name 'modules.*' \)); do
-      modtarget=$POSTINSTALL$(echo $module | cut -c2-);
+      modtarget=$POSTINSTALL_STAGE$(echo $module | cut -c2-);
       case $module in
         */vendor/*)
           modcon=vendor;
-          modtarget=$POSTINSTALL$vmoddir/$(basename "$module");
+          modtarget=$POSTINSTALL_STAGE$vmoddir/$(basename "$module");
         ;;
         */product/*) modcon=product;;
         *) modcon=system;;
