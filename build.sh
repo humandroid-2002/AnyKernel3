@@ -5,14 +5,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 # These paths must be set before running the build
-KERNEL_SRC="${KERNEL_SRC:-/home/yama/android/kernel/xiaomi/sm7435}"
-DEVTREE_SRC="${DEVTREE_SRC:-/home/yama/android/kernel/xiaomi/sm7435-devicetrees}"
-EXT_SRC="${EXT_SRC:-/home/yama/android/kernel/xiaomi/sm7435-modules}"
-CLANG_BIN="${CLANG_BIN:-/home/yama/android/prebuilts/clang/host/linux-x86/clang-r563880c/bin}"
-CLANG_LIB="${CLANG_LIB:-/home/yama/android/prebuilts/clang/host/linux-x86/clang-r563880c/lib}"
-KERNEL_BUILD_TOOLS="${KERNEL_BUILD_TOOLS:-/home/yama/android/prebuilts/kernel-build-tools/linux-x86}"
-RUST_BIN="${RUST_BIN:-/home/yama/android/prebuilts/rust-toolchain/linux-x86/1.93.1/bin}"
-CLANG_TOOLS_BIN="${CLANG_TOOLS_BIN:-/home/yama/android/prebuilts/clang-tools/linux-x86/bin}"
+KERNEL_SRC="${KERNEL_SRC:-/home/arch/android/kernel/xiaomi/sm7435}"
+DEVTREE_SRC="${DEVTREE_SRC:-/home/arch/android/kernel/xiaomi/sm7435-devicetrees}"
+EXT_SRC="${EXT_SRC:-/home/arch/android/kernel/xiaomi/sm7435-modules}"
+CLANG_BIN="${CLANG_BIN:-/home/arch/android/prebuilts/clang/host/linux-x86/clang-r563880c/bin}"
+CLANG_LIB="${CLANG_LIB:-/home/arch/android/prebuilts/clang/host/linux-x86/clang-r563880c/lib}"
+KERNEL_BUILD_TOOLS="${KERNEL_BUILD_TOOLS:-/home/arch/android/prebuilts/kernel-build-tools/linux-x86}"
+RUST_BIN="${RUST_BIN:-/home/arch/android/prebuilts/rust-toolchain/linux-x86/1.93.1/bin}"
+CLANG_TOOLS_BIN="${CLANG_TOOLS_BIN:-/home/arch/android/prebuilts/clang-tools/linux-x86/bin}"
 
 
 ## Build settings
@@ -22,7 +22,7 @@ CLEAN="${CLEAN:-0}"
 # Stock garnet AVB/DTBO parameters: update them if ROM or partition changes
 DTBO_PARTITION_SIZE="${DTBO_PARTITION_SIZE:-25165824}"
 AVB_SALT="${AVB_SALT:-ff2f4d6052ac87fa783080d4afd9304032bb5150f8f75d9edb69666dd727cf2be19a17b6cd7697b1c0043c751b787076f1a19dd97df88a94a5f295bec0e00fe3}"
-AVB_FINGERPRINT="${AVB_FINGERPRINT:-Redmi/lineage_garnet/garnet:17/CP2A.260605.016/eng.yama:userdebug/test-keys}"
+AVB_FINGERPRINT="${AVB_FINGERPRINT:-Redmi/lineage_garnet/garnet:17/CP2A.260605.016/eng.arch:userdebug/test-keys}"
 
 die() {
   echo "$*" >&2
@@ -58,9 +58,13 @@ for file in \
   "$SCRIPT_DIR/build-data/external-modules.list" \
   "$SCRIPT_DIR/build-tools/merge_dtbs.py" \
   "$SCRIPT_DIR/build-tools/avb/avbtool.py" \
+  "$SCRIPT_DIR/build-tools/utilities/wrapper.zip" \
   "$SCRIPT_DIR/mkdtboimg.py"; do
   [ -f "$file" ] || die "Missing file: $file"
 done
+
+command -v zip >/dev/null 2>&1 || die "missing zip"
+command -v unzip >/dev/null 2>&1 || die "missing unzip"
 
 BUILD_ROOT="$(realpath -m "$BUILD_ROOT")"
 case "$BUILD_ROOT" in
@@ -76,6 +80,21 @@ case "$OUT_ZIP" in
   "$SCRIPT_DIR"|"$SCRIPT_DIR"/*) die "OUT_ZIP must be outside $SCRIPT_DIR" ;;
 esac
 
+OUT_ZIP_DIR="$(dirname "$OUT_ZIP")"
+OUT_ZIP_BASENAME="$(basename "$OUT_ZIP")"
+
+if [ -z "${AK3_ZIP_NAME:-}" ]; then
+  case "$OUT_ZIP_BASENAME" in
+    garnet-*.zip) AK3_ZIP_NAME="$OUT_ZIP_BASENAME" ;;
+    *) AK3_ZIP_NAME="garnet-AnyKernel3.zip" ;;
+  esac
+fi
+[ "$AK3_ZIP_NAME" = "$(basename "$AK3_ZIP_NAME")" ] || die "AK3_ZIP_NAME must be a file name: $AK3_ZIP_NAME"
+case "$AK3_ZIP_NAME" in
+  garnet-*.zip) ;;
+  *) die "AK3_ZIP_NAME must match garnet-*.zip: $AK3_ZIP_NAME" ;;
+esac
+
 mkdir -p "$BUILD_ROOT"
 KERNEL_OBJ="$BUILD_ROOT/KERNEL_OBJ"
 DTB_OBJ="$BUILD_ROOT/DTB_OBJ"
@@ -83,14 +102,17 @@ TOOLS_BIN="$BUILD_ROOT/bin"
 MODULES_INSTALL="$BUILD_ROOT/modules_install"
 DEPMOD_ROOT="$BUILD_ROOT/depmod"
 STAGE="$BUILD_ROOT/stage"
-TMP_ZIP="$BUILD_ROOT/.garnet-AnyKernel3.zip.tmp"
-OUT_ZIP_DIR="$(dirname "$OUT_ZIP")"
+WRAPPER_STAGE="$BUILD_ROOT/wrapper_stage"
+WRAPPER_TEMPLATE="$SCRIPT_DIR/build-tools/utilities/wrapper.zip"
+TMP_AK3_ZIP="$BUILD_ROOT/.garnet-ak3-inner.zip.tmp"
+TMP_WRAPPER_ZIP="$OUT_ZIP_DIR/.${OUT_ZIP_BASENAME}.tmp"
 mkdir -p "$OUT_ZIP_DIR"
 
 if [ "$CLEAN" = "1" ] || [ "$CLEAN" = "true" ]; then
-  rm -rf "$KERNEL_OBJ" "$DTB_OBJ" "$TOOLS_BIN" "$MODULES_INSTALL" "$DEPMOD_ROOT" "$STAGE" "$BUILD_ROOT/sm7435-modules" "$BUILD_ROOT/sm7435"
+  rm -rf "$KERNEL_OBJ" "$DTB_OBJ" "$TOOLS_BIN" "$MODULES_INSTALL" "$DEPMOD_ROOT" "$STAGE" "$WRAPPER_STAGE" "$BUILD_ROOT/sm7435-modules" "$BUILD_ROOT/sm7435"
 fi
-rm -rf "$TOOLS_BIN" "$MODULES_INSTALL" "$DEPMOD_ROOT" "$STAGE"
+rm -rf "$TOOLS_BIN" "$MODULES_INSTALL" "$DEPMOD_ROOT" "$STAGE" "$WRAPPER_STAGE"
+rm -f "$TMP_AK3_ZIP" "$TMP_WRAPPER_ZIP"
 mkdir -p "$TOOLS_BIN" "$MODULES_INSTALL" "$DEPMOD_ROOT" "$STAGE"
 
 export PATH="$TOOLS_BIN:$CLANG_BIN:$KERNEL_BUILD_TOOLS/bin:$RUST_BIN:$CLANG_TOOLS_BIN:$PATH"
@@ -323,12 +345,29 @@ stage_anykernel_files() {
 }
 
 package_zip() {
-  rm -f "$TMP_ZIP"
+  rm -rf "$WRAPPER_STAGE"
+  mkdir -p "$WRAPPER_STAGE/payload"
+  rm -f "$TMP_AK3_ZIP" "$TMP_WRAPPER_ZIP"
+
   (
     cd "$STAGE"
-    zip -rq "$TMP_ZIP" ak3-loader.sh anykernel.sh dtb dtbo.img Image META-INF modules patch ramdisk tools vendor_ramdisk
+    zip -rq "$TMP_AK3_ZIP" ak3-loader.sh anykernel.sh dtb dtbo.img Image META-INF modules patch ramdisk tools vendor_ramdisk
   )
-  mv -f "$TMP_ZIP" "$OUT_ZIP"
+
+  cp -p "$TMP_AK3_ZIP" "$WRAPPER_STAGE/payload/$AK3_ZIP_NAME"
+  cp -p "$WRAPPER_TEMPLATE" "$TMP_WRAPPER_ZIP"
+  (
+    cd "$WRAPPER_STAGE"
+    zip -0 -q "$TMP_WRAPPER_ZIP" "payload/$AK3_ZIP_NAME"
+  )
+
+  if ! unzip -tq "$TMP_WRAPPER_ZIP" >/dev/null; then
+    rm -f "$TMP_WRAPPER_ZIP"
+    die "zip verification failed"
+  fi
+
+  mv -f "$TMP_WRAPPER_ZIP" "$OUT_ZIP"
+  rm -f "$TMP_AK3_ZIP"
   echo "$OUT_ZIP"
 }
 
@@ -340,43 +379,43 @@ build_image_dtb_dtbo
 package_zip
 
 ## required components
-#mkdir -p /home/yama/android/kernel/xiaomi \
-#  /home/yama/android/prebuilts/clang/host \
-#  /home/yama/android/prebuilts/rust-toolchain
+#mkdir -p /home/arch/android/kernel/xiaomi \
+#  /home/arch/android/prebuilts/clang/host \
+#  /home/arch/android/prebuilts/rust-toolchain
 #
 #git clone --depth 1 --branch garnet-17 \
 #  https://github.com/humandroid-2002/android_kernel_xiaomi_sm7435.git \
-#  /home/yama/android/kernel/xiaomi/sm7435
+#  /home/arch/android/kernel/xiaomi/sm7435
 #
 #git clone --depth 1 --branch garnet-17 \
 #  https://github.com/humandroid-2002/android_kernel_xiaomi_sm7435-devicetrees.git \
-#  /home/yama/android/kernel/xiaomi/sm7435-devicetrees
+#  /home/arch/android/kernel/xiaomi/sm7435-devicetrees
 #
 #git clone --depth 1 --branch garnet-17 \
 #  https://github.com/humandroid-2002/android_kernel_xiaomi_sm7435-modules.git \
-#  /home/yama/android/kernel/xiaomi/sm7435-modules
+#  /home/arch/android/kernel/xiaomi/sm7435-modules
 #
 # Toolchains: AOSP repositories at the revisions pinned by the Lineage 24.0 manifest.
 #git clone --depth 1 --branch android-17.0.0_r1 \
 #  https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
-#  /home/yama/android/prebuilts/clang/host/linux-x86
+#  /home/arch/android/prebuilts/clang/host/linux-x86
 
 #git clone --depth 1 --branch main-kernel-2025 \
 #  https://android.googlesource.com/kernel/prebuilts/build-tools \
-#  /home/yama/android/prebuilts/kernel-build-tools
+#  /home/arch/android/prebuilts/kernel-build-tools
 #
 #git clone --depth 1 --branch android-17.0.0_r1 \
 #  https://android.googlesource.com/platform/prebuilts/rust-toolchain/linux-x86 \
-#  /home/yama/android/prebuilts/rust-toolchain/linux-x86
+#  /home/arch/android/prebuilts/rust-toolchain/linux-x86
 #
 #git clone --depth 1 --branch android-17.0.0_r1 \
 #  https://android.googlesource.com/platform/prebuilts/clang-tools \
-#  /home/yama/android/prebuilts/clang-tools
+#  /home/arch/android/prebuilts/clang-tools
 
 
 ## Build commands
 # Run from the directory containing this script:
-#   cd /home/yama/Scaricati/AnyKernel3
+#   cd /home/arch/Scaricati/AnyKernel3
 #
 # Incremental build (reuses objects already present in BUILD_ROOT):
 #   ./build.sh
