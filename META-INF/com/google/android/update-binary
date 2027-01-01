@@ -591,12 +591,6 @@ do_versioncheck;
 do_levelcheck;
 do_vendorlevelcheck;
 
-ui_print " ";
-ui_print " ";
-if ! "$AKHOME/tools/bash" "$AKHOME/tools/erofs.sh"; then
-  abort "vendor setup failed. Aborting...";
-fi;
-
 ui_print "Installing...";
 # hack to maintain support for anykernel.sh files that weren't updated correctly along with the AK core
 CORE=$(grep -oE 'ak.*core.sh' anykernel.sh);
