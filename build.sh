@@ -354,16 +354,22 @@ package_zip() {
     zip -rq "$TMP_AK3_ZIP" ak3-loader.sh anykernel.sh dtb dtbo.img Image META-INF modules patch ramdisk tools vendor_ramdisk
   )
 
+  cp -p "$SCRIPT_DIR/anykernel.sh" "$WRAPPER_STAGE/anykernel.sh"
   cp -p "$TMP_AK3_ZIP" "$WRAPPER_STAGE/payload/$AK3_ZIP_NAME"
   cp -p "$WRAPPER_TEMPLATE" "$TMP_WRAPPER_ZIP"
   (
     cd "$WRAPPER_STAGE"
+    zip -q "$TMP_WRAPPER_ZIP" anykernel.sh
     zip -0 -q "$TMP_WRAPPER_ZIP" "payload/$AK3_ZIP_NAME"
   )
 
   if ! unzip -tq "$TMP_WRAPPER_ZIP" >/dev/null; then
     rm -f "$TMP_WRAPPER_ZIP"
     die "zip verification failed"
+  fi
+  if ! unzip -Z1 "$TMP_WRAPPER_ZIP" | grep -qx 'anykernel.sh'; then
+    rm -f "$TMP_WRAPPER_ZIP"
+    die "root anykernel.sh missing from wrapper zip"
   fi
 
   mv -f "$TMP_WRAPPER_ZIP" "$OUT_ZIP"
